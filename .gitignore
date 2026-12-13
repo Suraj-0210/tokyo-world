@@ -1,0 +1,5 @@
+game/.godot/
+game/**/*.import.tmp
+server/node_modules/
+tools/tex/
+*.blend1
