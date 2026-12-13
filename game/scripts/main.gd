@@ -17,6 +17,19 @@ const LOOKS := [
 		"amb": 0.9, "fog": Color("141c33"), "fogd": 0.0045, "exp": 1.2, "glow": 1.0},
 ]
 
+const QUALITY := {
+	"Low": {"scale": 0.6, "shadows": false, "shadow_dist": 0.0, "atlas": 1024, "glow": false, "msaa": Viewport.MSAA_DISABLED, "npcs": 10, "cars": 6, "rain": 500, "lamps": 0, "far": 320.0, "npc_shadows": false},
+	"Medium": {"scale": 0.8, "shadows": true, "shadow_dist": 60.0, "atlas": 2048, "glow": true, "msaa": Viewport.MSAA_DISABLED, "npcs": 24, "cars": 10, "rain": 1500, "lamps": 2, "far": 450.0, "npc_shadows": false},
+	"High": {"scale": 1.0, "shadows": true, "shadow_dist": 110.0, "atlas": 4096, "glow": true, "msaa": Viewport.MSAA_2X, "npcs": 40, "cars": 16, "rain": 4000, "lamps": 4, "far": 700.0, "npc_shadows": true},
+}
+var quality := "Medium"
+var Q: Dictionary
+var res_scale := 1.0
+var frame_ms := 16.0
+var res_check := 0.0
+var fps_label_on := false
+var _sky_key := ""
+
 var layout := {}
 var lite := false
 var rng := RandomNumberGenerator.new()
@@ -37,6 +50,7 @@ var pools: MultiMeshInstance3D
 var rain: GPUParticles3D
 var raining := false
 var rain_amt := 0.0
+var _rain_applied := -1.0
 var noise := FastNoiseLite.new()
 var city_snd: AudioStreamPlayer
 var rain_snd: AudioStreamPlayer
@@ -55,6 +69,8 @@ func _ready() -> void:
 	_colliders()
 	if "--bake-nav" in OS.get_cmdline_user_args():
 		await _bake_nav(); get_tree().quit(); return
+	quality = _saved_quality()
+	Q = QUALITY[quality]
 	_environment()
 	street = STREET.instantiate(); add_child(street)
 	_street_materials(street)
@@ -68,9 +84,9 @@ func _ready() -> void:
 	ui.play_pressed.connect(_on_play); ui.chat_sent.connect(_send_chat)
 	ui.button.connect(_on_touch_button)
 	# a camera for the start screen: looking down the avenue
-	var c := Camera3D.new(); c.position = Vector3(3, 4.5, 70); c.rotation = Vector3(-0.04, 0.0, 0.0); c.far = 1500; add_child(c); c.current = true
+	var c := Camera3D.new(); c.add_to_group("cams"); c.position = Vector3(3, 4.5, 70); c.rotation = Vector3(-0.04, 0.0, 0.0); c.far = 1500; add_child(c); c.current = true
 	set_look(0)
-	if lite: get_viewport().scaling_3d_scale = 0.8
+	apply_quality(quality)
 	_test_hooks()
 
 ## ?autoplay=Name&pos=x,z&yaw=0&pitch=-0.1&look=2&rain=1&drive=1&fp=1 : start without the menu (used for screenshots and tests)
@@ -91,6 +107,7 @@ func _test_hooks() -> void:
 	if q.has("yaw"): player.yaw = float(q.yaw)
 	if q.has("pitch"): player.pitch = float(q.pitch)
 	if q.has("look"): set_look(int(q.look))
+	if q.has("gfx"): apply_quality(q.gfx)
 	if q.has("rain"): toggle_rain(); rain_amt = 0.8
 	if q.has("fp"): player.first_person = true
 	if q.has("drive"):
@@ -99,21 +116,62 @@ func _test_hooks() -> void:
 		if c: enter_car(c); Input.action_press("ui_up")
 		_test_drive = true
 
+# ------------------------------------------------------------ graphics quality
+func _saved_quality() -> String:
+	var f := ConfigFile.new()
+	var q := "Auto"
+	if f.load("user://player.cfg") == OK: q = str(f.get_value("avatar", "gfx", "Auto"))
+	if q == "Auto" or not QUALITY.has(q): q = "Low" if lite else "Medium"
+	return q
+
+func apply_quality(q: String) -> void:
+	quality = q; Q = QUALITY[q]
+	res_scale = Q.scale
+	var vp := get_viewport()
+	vp.scaling_3d_mode = Viewport.SCALING_3D_MODE_BILINEAR
+	vp.scaling_3d_scale = res_scale
+	vp.msaa_3d = Q.msaa
+	RenderingServer.directional_shadow_atlas_set_size(Q.atlas, true)
+	RenderingServer.directional_soft_shadow_filter_set_quality(RenderingServer.SHADOW_QUALITY_SOFT_LOW if q != "High" else RenderingServer.SHADOW_QUALITY_SOFT_MEDIUM)
+	sun.shadow_enabled = Q.shadows
+	sun.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS
+	sun.directional_shadow_max_distance = max(Q.shadow_dist, 1.0)
+	env.glow_enabled = Q.glow
+	if rain: rain.amount = Q.rain
+	for i in lamp_lights.size(): lamp_lights[i].set_meta("allowed", i < Q.lamps)
+	for c in get_tree().get_nodes_in_group("cams"): (c as Camera3D).far = Q.far
+	if player: player.cam.far = Q.far
+	env.fog_depth_end = Q.far
+	set_look(look_idx)
+
+## keeps the frame rate up: lowers the 3D resolution when frames get slow, raises it again when there is room
+func _adapt_resolution(dt: float) -> void:
+	frame_ms = lerp(frame_ms, dt * 1000.0, 0.05)
+	res_check -= dt
+	if res_check > 0.0: return
+	res_check = 1.0
+	var top: float = Q.scale
+	if frame_ms > 36.0 and res_scale > 0.5: res_scale = max(0.5, res_scale - 0.1)
+	elif frame_ms < 22.0 and res_scale < top: res_scale = min(top, res_scale + 0.05)
+	get_viewport().scaling_3d_scale = res_scale
+
 # ------------------------------------------------------------ light, sky, fog
 func _environment() -> void:
 	env = Environment.new()
 	sky_mat = ProceduralSkyMaterial.new()
 	var sky := Sky.new(); sky.sky_material = sky_mat; env.sky = sky
+	sky.radiance_size = Sky.RADIANCE_SIZE_64; sky.process_mode = Sky.PROCESS_MODE_QUALITY
 	env.background_mode = Environment.BG_SKY
 	env.ambient_light_source = Environment.AMBIENT_SOURCE_SKY
 	env.reflected_light_source = Environment.REFLECTION_SOURCE_SKY
 	env.tonemap_mode = Environment.TONE_MAPPER_ACES
 	env.fog_enabled = true; env.fog_sky_affect = 0.55
+	env.fog_mode = Environment.FOG_MODE_EXPONENTIAL
 	env.glow_enabled = true; env.glow_intensity = 0.7; env.glow_bloom = 0.05; env.glow_hdr_threshold = 1.1
 	var we := WorldEnvironment.new(); we.environment = env; add_child(we)
 	sun = DirectionalLight3D.new(); sun.shadow_enabled = true
 	sun.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS
-	sun.directional_shadow_max_distance = 90.0 if lite else 140.0
+	sun.directional_shadow_max_distance = 60.0
 	sun.shadow_bias = 0.03; sun.shadow_normal_bias = 1.2; sun.shadow_blur = 1.2
 	add_child(sun)
 
@@ -124,9 +182,7 @@ func set_look(i: int) -> void:
 	var to_sun := Vector3(sin(az) * cos(el), sin(el), cos(az) * cos(el))
 	sun.global_basis = Basis.looking_at(-to_sun, Vector3.UP if abs(to_sun.y) < 0.99 else Vector3.FORWARD)
 	sun.light_energy = L.sun; sun.light_color = L.sun_col; sun.visible = L.sun > 0.0
-	sky_mat.sky_top_color = L.top; sky_mat.sky_horizon_color = L.hor
-	sky_mat.ground_horizon_color = L.hor; sky_mat.ground_bottom_color = L.top.darkened(0.5)
-	sky_mat.sun_angle_max = 20.0; sky_mat.sky_energy_multiplier = 1.0 if L.sun > 0 else 0.4
+	_set_sky(L.top, L.hor, 1.0 if L.sun > 0 else 0.4)
 	env.ambient_light_energy = L.amb; env.ambient_light_sky_contribution = 0.85 if L.sun > 0 else 0.0
 	env.ambient_light_color = Color(0.32, 0.36, 0.52)
 	env.fog_light_color = L.fog; env.fog_density = L.fogd; env.tonemap_exposure = L.exp
@@ -134,8 +190,16 @@ func set_look(i: int) -> void:
 	for g in glow_mats:
 		(g[0] as StandardMaterial3D).emission_energy_multiplier = lerp(float(g[1]), float(g[2]), L.glow)
 	if pools: pools.visible = L.glow > 0.5
-	for l in lamp_lights: l.visible = L.glow > 0.5
+	for l in lamp_lights: l.visible = L.glow > 0.5 and bool(l.get_meta("allowed", false))
 	if ui: ui.show_toast(L.name, 2.0)
+
+func _set_sky(top: Color, hor: Color, energy: float) -> void:
+	var key := "%s|%s|%.2f" % [top.to_html(false), hor.to_html(false), energy]
+	if key == _sky_key: return
+	_sky_key = key
+	sky_mat.sky_top_color = top; sky_mat.sky_horizon_color = hor
+	sky_mat.ground_horizon_color = hor; sky_mat.ground_bottom_color = top.darkened(0.5)
+	sky_mat.sun_angle_max = 20.0; sky_mat.sky_energy_multiplier = energy
 
 func _street_materials(root: Node) -> void:
 	var seen := {}
@@ -143,7 +207,12 @@ func _street_materials(root: Node) -> void:
 		var m3 := mi as MeshInstance3D
 		var n: String = String(m3.name)
 		var nm := n.split("|")[0] if "|" in n else n
-		m3.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF if nm.begins_with("paint") or nm in ["asphalt", "pavers", "wire", "lamp"] else GeometryInstance3D.SHADOW_CASTING_SETTING_ON
+		var flat: bool = nm.begins_with("paint") or nm.begins_with("sig") or nm in ["asphalt", "pavers", "wire", "lamp", "roof", "streetsigns", "shops", "billboards", "vend_front", "shrub", "ac_unit", "tank", "transformer", "bench"]
+		m3.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF if flat else GeometryInstance3D.SHADOW_CASTING_SETTING_ON
+		# small things are not worth drawing far away (the fog hides them first)
+		if nm.begins_with("paint_white") or nm.begins_with("paint_blue") or nm in ["rail", "metal_dark", "metal_gray", "wire", "vsigns", "streetsigns", "vend_body", "vend_front", "shrub", "bench", "ac_unit", "tank", "transformer", "signal_body", "sig_green", "sig_off", "sig_walk", "fabric_red", "fabric_green", "fabric_blue", "fabric_stripe"]:
+			m3.visibility_range_end = 140.0; m3.visibility_range_end_margin = 10.0
+			m3.visibility_range_fade_mode = GeometryInstance3D.VISIBILITY_RANGE_FADE_DISABLED
 		for s in m3.mesh.get_surface_count():
 			var m := m3.mesh.surface_get_material(s) as StandardMaterial3D
 			if m == null or seen.has(m): continue
@@ -213,13 +282,13 @@ func _nav() -> void:
 func _spawn_people() -> void:
 	await get_tree().physics_frame; await get_tree().physics_frame
 	var map := get_world_3d().navigation_map
-	var n := 18 if lite else 56
+	var n: int = Q.npcs
 	for i in n:
 		var p := NavigationServer3D.map_get_random_point(map, 1, true)
 		if i % 2 == 0:
 			var near := NavigationServer3D.map_get_closest_point(map, Vector3(rng.randf_range(-12, 12), 0.2, player.global_position.z + rng.randf_range(-70, 70)))
 			if near != Vector3.ZERO: p = near
-		var npc := Npc.new().setup(rng, not lite); add_child(npc); npc.global_position = p
+		var npc := Npc.new().setup(rng, Q.npc_shadows); add_child(npc); npc.global_position = p
 		npc.pick_target()
 
 # ------------------------------------------------------------ night lamps, rain, sound
@@ -239,19 +308,19 @@ func _lamps() -> void:
 	for i in layout.lamps.size():
 		var l = layout.lamps[i]; mm.set_instance_transform(i, Transform3D(Basis(), Vector3(l.x, 0.06, l.z)))
 	pools = MultiMeshInstance3D.new(); pools.multimesh = mm; pools.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF; add_child(pools)
-	for i in (3 if lite else 7):
-		var o := OmniLight3D.new(); o.light_color = Color("ffc98a"); o.light_energy = 7.0; o.omni_range = 26.0; o.omni_attenuation = 1.1
+	for i in 4:
+		var o := OmniLight3D.new(); o.light_color = Color("ffc98a"); o.light_energy = 7.0; o.omni_range = 18.0; o.omni_attenuation = 1.2
 		o.visible = false; add_child(o); lamp_lights.append(o)
 
 func _place_lamp_lights() -> void:
-	if lamp_lights.is_empty() or not lamp_lights[0].visible: return
+	if lamp_lights.is_empty() or not (LOOKS[look_idx].glow > 0.5): return
 	var pos := get_viewport().get_camera_3d().global_position
 	var arr: Array = layout.lamps.duplicate()
 	arr.sort_custom(func(a, b): return Vector2(a.x - pos.x, a.z - pos.z).length_squared() < Vector2(b.x - pos.x, b.z - pos.z).length_squared())
-	for i in lamp_lights.size(): lamp_lights[i].global_position = Vector3(arr[i].x, 7.5, arr[i].z)
+	for i in lamp_lights.size(): lamp_lights[i].global_position = Vector3(arr[i].x, 7.0, arr[i].z)
 
 func _rain() -> void:
-	rain = GPUParticles3D.new(); rain.amount = 1500 if lite else 5000; rain.lifetime = 1.0; rain.emitting = false
+	rain = GPUParticles3D.new(); rain.amount = 1500; rain.lifetime = 1.0; rain.emitting = false
 	rain.visibility_aabb = AABB(Vector3(-30, -30, -30), Vector3(60, 60, 60)); rain.local_coords = false
 	var pm := ParticleProcessMaterial.new(); pm.emission_shape = ParticleProcessMaterial.EMISSION_SHAPE_BOX
 	pm.emission_box_extents = Vector3(22, 0.5, 22); pm.direction = Vector3(0.08, -1, 0.02); pm.spread = 2.0
@@ -309,10 +378,14 @@ func exit_car() -> void:
 
 # ------------------------------------------------------------ play / input
 func _on_play(nm: String, cfg: Dictionary) -> void:
+	var g: String = ui.cfg.get("gfx", "Auto")
+	apply_quality(g if QUALITY.has(g) else ("Low" if lite else "Medium"))
+	cfg.erase("gfx")
 	player = Player.new().setup(cfg); add_child(player)
+	player.cam.far = Q.far
 	var s = layout.spawn
 	player.global_position = Vector3(s.x, 0.3, s.z); player.yaw = s.yaw
-	traffic = Traffic.new().setup(player, 10 if lite else 18, street); add_child(traffic)
+	traffic = Traffic.new().setup(player, Q.cars, street); add_child(traffic)
 	_spawn_people()
 	net = Net.new(); add_child(net)
 	net.chat_received.connect(func(n, t): ui.add_chat(n, t))
@@ -323,6 +396,12 @@ func _on_play(nm: String, cfg: Dictionary) -> void:
 	playing = true
 	if not ui.touch: Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
 	ui.show_toast("Welcome to Tokyo, %s! T: time of day · R: rain · E: drive a parked taxi" % nm, 6.0)
+
+func _cycle_quality() -> void:
+	var order := ["Low", "Medium", "High"]
+	apply_quality(order[(order.find(quality) + 1) % order.size()])
+	ui.set_gfx(quality)
+	ui.show_toast("Graphics: %s" % quality, 2.0)
 
 func _send_chat(t: String) -> void:
 	if net: net.chat(t)
@@ -373,6 +452,11 @@ func _unhandled_input(e: InputEvent) -> void:
 			KEY_2: player.play_emote("cheer")
 			KEY_3: player.play_emote("dance")
 			KEY_4: player.play_emote("sit")
+			KEY_F3: fps_label_on = not fps_label_on
+			KEY_G: _cycle_quality()
+
+func _txt(l: Label, t: String) -> void:
+	if l.text != t: l.text = t
 
 func _key(k: Key) -> float: return 1.0 if Input.is_physical_key_pressed(k) else 0.0
 
@@ -397,23 +481,28 @@ func _physics_process(dt: float) -> void:
 
 func _process(dt: float) -> void:
 	if not playing: return
-	near_car = null if player.car else _nearest_car()
-	ui.prompt.text = "E · Get out" if player.car else ("E · Drive the %s" % near_car.spec.name if near_car else "")
-	ui.speed.text = "%d km/h" % int(player.car.speed_kmh()) if player.car else ""
-	var p := player.global_position
-	ui.info.text = "Tokyo · Chuo-dori   %s%s" % [LOOKS[look_idx].name, "   · rain" if raining else ""]
+	_adapt_resolution(dt)
+	if Engine.get_process_frames() % 6 == 0:
+		near_car = null if player.car else _nearest_car()
+		_txt(ui.prompt, "E · Get out" if player.car else ("E · Drive the %s" % near_car.spec.name if near_car else ""))
+		_txt(ui.speed, "%d km/h" % int(player.car.speed_kmh()) if player.car else "")
+		var extra := "   %d fps · %d%% res · %s" % [Engine.get_frames_per_second(), int(res_scale * 100), quality] if fps_label_on else ""
+		_txt(ui.info, "Tokyo · Chuo-dori   %s%s%s" % [LOOKS[look_idx].name, "   · rain" if raining else "", extra])
 	# rain follows the camera, its strength drifts with noise
 	var target: float = (0.55 + 0.45 * noise.get_noise_1d(Time.get_ticks_msec() / 1000.0)) if raining else 0.0
 	rain_amt = move_toward(rain_amt, target, dt * 0.3)
 	rain.emitting = rain_amt > 0.02; rain.amount_ratio = clampf(rain_amt, 0.0, 1.0)
 	var cam := get_viewport().get_camera_3d()
 	if cam: rain.global_position = cam.global_position + Vector3(0, 14, 0) + cam.global_basis.z * -6.0
-	rain_snd.volume_db = linear_to_db(max(rain_amt, 0.0001)) - 4.0
-	var L: Dictionary = LOOKS[look_idx]
-	env.fog_density = lerp(float(L.fogd), float(L.fogd) * 2.6, rain_amt)
-	sun.light_energy = lerp(float(L.sun), float(L.sun) * 0.35, rain_amt)
-	sky_mat.sky_top_color = (L.top as Color).lerp(Color(0.42, 0.45, 0.5) if L.sun > 0 else L.top, rain_amt * 0.8)
-	for w in wet_mats:   # wet roads shine
-		var m: StandardMaterial3D = w[0]
-		m.roughness = lerp(float(w[1]), 0.5, rain_amt); m.albedo_color = (w[2] as Color).darkened(0.45 * rain_amt)
+	if abs(rain_amt - _rain_applied) > 0.02 or (rain_amt == 0.0 and _rain_applied != 0.0):
+		_rain_applied = rain_amt
+		rain_snd.volume_db = linear_to_db(max(rain_amt, 0.0001)) - 4.0
+		var L: Dictionary = LOOKS[look_idx]
+		env.fog_density = lerp(float(L.fogd), float(L.fogd) * 2.6, rain_amt)
+		sun.light_energy = lerp(float(L.sun), float(L.sun) * 0.35, rain_amt)
+		var stepped: float = snappedf(rain_amt, 0.25)
+		_set_sky((L.top as Color).lerp(Color(0.42, 0.45, 0.5) if L.sun > 0 else L.top, stepped * 0.8), L.hor, 1.0 if L.sun > 0 else 0.4)
+		for w in wet_mats:   # wet roads shine
+			var m: StandardMaterial3D = w[0]
+			m.roughness = lerp(float(w[1]), 0.5, rain_amt); m.albedo_color = (w[2] as Color).darkened(0.45 * rain_amt)
 	if Engine.get_process_frames() % 20 == 0: _place_lamp_lights()

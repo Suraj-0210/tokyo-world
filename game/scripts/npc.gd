@@ -10,10 +10,14 @@ var wait := 0.0
 var vel := Vector3.ZERO
 var rng: RandomNumberGenerator
 
+var anim_t := 0.0
+var anim_dt := 0.0
+static var cam_pos := Vector3.ZERO
+
 func setup(r: RandomNumberGenerator, shadows: bool) -> Npc:
 	rng = r
 	speed = rng.randf_range(1.0, 1.6)
-	avatar = Avatar.new().setup(Avatar.random_cfg(rng), shadows); add_child(avatar)
+	avatar = Avatar.new().setup(Avatar.random_cfg(rng), shadows, true); add_child(avatar)
 	agent = NavigationAgent3D.new()
 	agent.radius = 0.35; agent.height = 1.75; agent.max_speed = 2.0
 	agent.path_desired_distance = 0.6; agent.target_desired_distance = 1.0
@@ -33,7 +37,7 @@ func _physics_process(dt: float) -> void:
 	if wait > 0.0:
 		wait -= dt
 		agent.velocity = Vector3.ZERO
-		avatar.animate(dt, 0.0)
+		_anim(dt, 0.0)
 		return
 	if agent.is_navigation_finished():
 		if rng.randf() < 0.35: wait = rng.randf_range(2.0, 7.0)
@@ -48,4 +52,16 @@ func _on_velocity(v: Vector3) -> void:
 	global_position += vel * dt
 	var hs := Vector2(vel.x, vel.z).length()
 	if hs > 0.15: avatar.rotation.y = lerp_angle(avatar.rotation.y, atan2(-vel.x, -vel.z), 1.0 - exp(-8.0 * dt))
-	avatar.animate(dt, hs)
+	_anim(dt, hs)
+
+## animation level of detail: every frame up close, every 3rd frame at mid range, not at all (and hidden) far away
+func _anim(dt: float, sp: float) -> void:
+	var d2 := global_position.distance_squared_to(cam_pos)
+	var far := d2 > 75.0 * 75.0
+	if avatar.visible == far: avatar.visible = not far
+	if far: return
+	anim_dt += dt
+	anim_t -= dt
+	if anim_t > 0.0: return
+	anim_t = 0.0 if d2 < 18.0 * 18.0 else 0.05
+	avatar.animate(anim_dt, sp); anim_dt = 0.0

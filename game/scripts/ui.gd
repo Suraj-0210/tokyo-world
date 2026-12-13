@@ -68,9 +68,23 @@ func _build_start() -> void:
 		h.add_child(_button("›", func(): _cycle(key, 1)))
 		grid.add_child(h)
 	_refresh_cfg()
+	var gh := HBoxContainer.new(); gh.alignment = BoxContainer.ALIGNMENT_CENTER; gh.add_theme_constant_override("separation", 8)
+	gh.add_child(_label("Graphics", 18))
+	gfx_btn = _button("", _next_gfx, 18); gfx_btn.custom_minimum_size.x = 160; gh.add_child(gfx_btn); v.add_child(gh)
+	set_gfx(str(cfg.get("gfx", "Auto")))
 	var play := _button("  ▶  Play  ", _on_play, 26); play.add_theme_stylebox_override("normal", _style(Color(0.2, 0.55, 1, 0.85))); v.add_child(play)
-	var help := _label("Desktop: WASD move · Shift run · Space jump · mouse look (click to lock) · E get in / out of a car · V camera\n1-4 emotes (wave, cheer, dance, sit) · T time of day · R rain · H horn · L lights · Enter chat\nPhone: left thumb moves, drag the right side to look, buttons on the right", 14, Color(0.8, 0.85, 0.95))
+	var help := _label("Desktop: WASD move · Shift run · Space jump · mouse look (click to lock) · E get in / out of a car · V camera\n1-4 emotes (wave, cheer, dance, sit) · T time of day · R rain · H horn · L lights · Enter chat · G graphics · F3 fps\nPhone: left thumb moves, drag the right side to look, buttons on the right", 14, Color(0.8, 0.85, 0.95))
 	help.autowrap_mode = TextServer.AUTOWRAP_WORD; help.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER; v.add_child(help)
+
+var gfx_btn: Button
+func _next_gfx() -> void:
+	var order := ["Auto", "Low", "Medium", "High"]
+	set_gfx(order[(order.find(str(cfg.get("gfx", "Auto"))) + 1) % order.size()])
+
+func set_gfx(g: String) -> void:
+	cfg["gfx"] = g
+	if gfx_btn: gfx_btn.text = g + ("  (phone: Low, computer: Medium)" if g == "Auto" else "")
+	_save()
 
 func _cycle(key: String, d: int) -> void:
 	var n := {"g": 2, "skin": Avatar.SKIN.size(), "hair": Avatar.HAIR.size(), "top": Avatar.CLOTH.size(), "bot": Avatar.CLOTH.size(), "shoe": 3}[key] as int

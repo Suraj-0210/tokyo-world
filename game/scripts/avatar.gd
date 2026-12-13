@@ -19,7 +19,7 @@ static func random_cfg(rng: RandomNumberGenerator) -> Dictionary:
 	return {"g": rng.randi_range(0, 1), "skin": rng.randi_range(0, SKIN.size() - 1), "hair": rng.randi_range(0, HAIR.size() - 1),
 		"top": rng.randi_range(0, CLOTH.size() - 1), "bot": rng.randi_range(0, CLOTH.size() - 1), "shoe": rng.randi_range(0, 2)}
 
-func setup(c: Dictionary, shadows := true) -> Avatar:
+func setup(c: Dictionary, shadows := true, crowd := false) -> Avatar:
 	cfg = c
 	var model: Node3D = (FEMALE if int(c.get("g", 0)) == 1 else MALE).instantiate()
 	model.rotation.y = PI       # the models face +z; our forward is -z
@@ -32,6 +32,8 @@ func setup(c: Dictionary, shadows := true) -> Avatar:
 		"Shoe": [Color("222222"), Color("f2f2f2"), Color("6b3e1f")][int(c.get("shoe", 0)) % 3],
 	}
 	for mi in _meshes(model):
+		if crowd and String(mi.name) != "Body_M":
+			mi.visible = false; continue
 		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON if shadows else GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		for s in mi.mesh.get_surface_count():
 			var m: Material = mi.mesh.surface_get_material(s)

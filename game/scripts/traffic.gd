@@ -52,6 +52,9 @@ func _model(kind: String, seed: int, solid: bool) -> Node3D:
 		var cs := CollisionShape3D.new(); var bs := BoxShape3D.new()
 		bs.size = Vector3(1.7, 1.3, 4.6 if kind == "taxi" else 3.4); cs.shape = bs; cs.position.y = 0.95; root.add_child(cs)
 	var m: Node3D = Car.MODELS[kind].instantiate(); root.add_child(m)
+	for gi in m.find_children("*", "GeometryInstance3D", true, false):
+		(gi as GeometryInstance3D).visibility_range_end = 220.0
+		if String(gi.name).begins_with("wheel"): (gi as GeometryInstance3D).cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	for mi in m.find_children("*", "MeshInstance3D", true, false):
 		if mi.name == "body":
 			for s in mi.mesh.get_surface_count():

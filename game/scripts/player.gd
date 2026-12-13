@@ -91,6 +91,7 @@ func _physics_process(dt: float) -> void:
 	if global_position.y < -20: global_position = Vector3(10, 1, 50)
 
 func _camera(dt: float) -> void:
+	Npc.cam_pos = cam.global_position if cam else global_position
 	pivot.global_rotation = Vector3(pitch, yaw, 0)
 	if car:
 		pivot.global_position = car.global_position + Vector3(0, 1.7, 0)

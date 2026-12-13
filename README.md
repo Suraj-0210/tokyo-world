@@ -10,6 +10,16 @@ walk the pavements among pedestrians, drive a taxi or a kei van, chat, switch be
 **Controls** — WASD move · Shift run · Space jump · mouse look (click to lock) · E get in / out of a car · V camera ·
 1-4 emotes (wave, cheer, dance, sit) · T time of day · R rain · H horn · L headlights · Enter chat.
 Phones: left thumb moves, drag the right side to look, buttons on the right.
+**G** cycles graphics (Low / Medium / High), **F3** shows fps and render resolution. The start screen has the same choice;
+*Auto* picks Low on phones and Medium on computers.
+
+## Performance
+
+* Graphics presets set the 3D resolution, shadow map and distance, MSAA, glow, how many pedestrians, cars, raindrops and night lamp lights there are, and the view distance.
+* Adaptive resolution: when frames take longer than ~36 ms the 3D resolution drops (down to 50 %), and climbs back when there is room.
+* Pedestrians: full animation within 18 m, every third frame up to 75 m, hidden beyond; crowd bodies skip the small face meshes.
+* The sky lighting is only rebuilt when the sky really changes (time of day, or rain in coarse steps).
+* Small street props, traffic and signs stop drawing beyond 140-220 m; flat things (roads, paint, shop glass, signs) cast no shadows.
 
 ## What it is built with
 
